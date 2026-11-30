@@ -4,8 +4,11 @@ crystal: ">= 1.19.1"
 license: MIT
 dependencies:
   garnet-input:
-    path: ../input
+    github: garnet-engine/input
+    branch: main
   garnet-ui:
-    path: ../ui
+    github: garnet-engine/ui
+    branch: main
   glfw:
-    path: ../glfw.cr
+    github: garnet-engine/glfw.cr
+    branch: main
