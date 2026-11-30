@@ -1,0 +1,11 @@
+name: garnet-ui-glfw
+version: 0.1.0
+crystal: ">= 1.19.1"
+license: MIT
+dependencies:
+  garnet-input:
+    path: ../input
+  garnet-ui:
+    path: ../ui
+  glfw:
+    path: ../glfw.cr
