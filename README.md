@@ -17,6 +17,15 @@ unclaimed presses for the UI. Each forwarded press receives a release,
 including on window blur or adapter close. Applications with polled controls
 can check `router.captures_keyboard?` before applying keyboard movement.
 
+The adapter keeps `router.modifiers` current from the modifiers GLFW
+reports, so UI pointer events answer `shift?`, `alt?` and `primary?`. A
+focused `UI::KeyInputHandler` (a canvas widget) gets every key first,
+releases included; keys it doesn't claim continue to focus navigation and
+then `on_unhandled_key`, so editor shortcuts still work while it has focus.
+Unclaimed Command/Control-C, -X and -V presses reach its clipboard methods.
+`mouse_button_event` and `key_event` accept recorded input as well as the
+native callbacks.
+
 Call `poll_gamepad(joystick)` once per frame for the controller selected by the
 application. D-pad presses move spatial focus and the primary button activates
 the focused element. No polling runs inside the native callbacks.

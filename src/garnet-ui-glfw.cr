@@ -11,6 +11,13 @@ module Garnet::UI
   # reads `Input::Devices` or the `Input::Plugin` actions. Apps built with
   # `Garnet::App::Desktop` and the UI plugin need neither and should not use
   # this class.
+  #
+  # The adapter keeps `Router#modifiers` in step with the modifiers GLFW
+  # reports, so UI events carry them. A focused `KeyInputHandler` gets each
+  # key (releases included) through `Router#key` before focus navigation;
+  # keys it leaves go on to `on_unhandled_key` and *devices* like any other
+  # unclaimed key, and ⌘/Ctrl-C, -X and -V it leaves reach its clipboard
+  # methods.
   class GLFWInput
     @closed = false
     @focused = true
@@ -41,18 +48,7 @@ module Garnet::UI
       end
       @window.on_mouse_button do |button, action, mods|
         x, y = @window.cursor_position
-        if @on_mouse_button.try &.call(button, action, mods, x.to_f32, y.to_f32)
-          sync_cursor
-        elsif button == ::GLFW::MouseButton::Button1 || (button == ::GLFW::MouseButton::Button2 && action.press?)
-          @router.move(x.to_f32, y.to_f32)
-          if button == ::GLFW::MouseButton::Button2
-            @router.context_menu
-          else
-            @router.down if action.press?
-            @router.up if action.release?
-          end
-          sync_cursor
-        end
+        mouse_button_event(button, action, mods, x.to_f32, y.to_f32)
       end
       @window.on_scroll do |horizontal, vertical|
         x, y = @window.cursor_position
@@ -65,6 +61,7 @@ module Garnet::UI
         @focused = focused
         @devices.try &.focus(focused)
         unless focused
+          @router.modifiers = Garnet::Input::Modifiers::None
           @gamepad.sample(nil, nil)
           @router.blur
           release_forwarded_keys
@@ -88,6 +85,26 @@ module Garnet::UI
       @window.on_key { |key, _, action, mods| key_event(key, action, mods) }
     end
 
+    # Routes a mouse button at window position (*x*, *y*). The native
+    # callback calls it; specs and recorded input can too.
+    def mouse_button_event(button : ::GLFW::MouseButton, action : ::GLFW::Action, mods : ::GLFW::Modifiers,
+                           x : Float32, y : Float32) : Nil
+      return if @closed
+      @router.modifiers = Garnet::Input::Modifiers.new(mods.value)
+      if @on_mouse_button.try &.call(button, action, mods, x, y)
+        sync_cursor
+      elsif button == ::GLFW::MouseButton::Button1 || (button == ::GLFW::MouseButton::Button2 && action.press?)
+        @router.move(x, y)
+        if button == ::GLFW::MouseButton::Button2
+          @router.context_menu
+        else
+          @router.down if action.press?
+          @router.up if action.release?
+        end
+        sync_cursor
+      end
+    end
+
     # The same entry point accepts native callbacks and recorded key events.
     def key_event(key : ::GLFW::Key, action : ::GLFW::Action, mods : ::GLFW::Modifiers) : Nil
       return if @closed
@@ -98,6 +115,13 @@ module Garnet::UI
                    else
                      Garnet::Input::Transition::Repeat
                    end
+      neutral = Garnet::Input::Key.from_value?(key.value)
+      reported = Garnet::Input::Modifiers.new(mods.value)
+      @router.modifiers = neutral ? UI.track_modifiers(reported, neutral, transition) : reported
+      # Releases are never withheld, but a focused canvas still sees them.
+      if transition.release? && neutral && @focused && @router.key_focused?
+        @router.key(KeyStroke.new(neutral, transition, @router.modifiers))
+      end
       if @keys.forward?(key, transition) { !@focused || dispatch(key, action, mods) || @router.captures_keyboard? }
         @actions.try &.button(Garnet::Input::Control.new(:key, key.value, @keyboard_device), transition)
         forward_key(key, transition, mods)
@@ -190,6 +214,7 @@ module Garnet::UI
       ctrl = mods.includes?(::GLFW::Modifiers::Control)
       super_key = mods.includes?(::GLFW::Modifiers::Super)
       shortcut = super_key || ctrl
+      return true if canvas_key(key, action, shortcut)
       if @router.editing_text?
         if action.release?
           return false
@@ -274,6 +299,22 @@ module Garnet::UI
       when .up?    then @router.navigate(:up)
       when .down?  then @router.navigate(:down)
       else              false
+      end
+    end
+
+    # Offers a key to a focused `KeyInputHandler`, then its clipboard
+    # methods for an unclaimed ⌘/Ctrl-C, -X or -V press.
+    private def canvas_key(key : ::GLFW::Key, action : ::GLFW::Action, shortcut : Bool) : Bool
+      return false if action.release? || !@router.key_focused?
+      neutral = Garnet::Input::Key.from_value?(key.value) || return false
+      transition = action.press? ? Garnet::Input::Transition::Press : Garnet::Input::Transition::Repeat
+      return true if @router.key(KeyStroke.new(neutral, transition, @router.modifiers))
+      return false unless shortcut && action.press?
+      case key
+      when .c? then @router.copy_text { |value| @window.clipboard = value }
+      when .x? then @router.cut_text { |value| @window.clipboard = value }
+      when .v? then !!(text = clipboard_text) && @router.paste_text(text)
+      else          false
       end
     end
 
