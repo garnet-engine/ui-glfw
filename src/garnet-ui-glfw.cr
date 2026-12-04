@@ -1,4 +1,5 @@
 require "garnet-ui/gamepad"
+require "garnet-platform-glfw/pen"
 require "glfw"
 
 module Garnet::UI
@@ -18,8 +19,46 @@ module Garnet::UI
   # keys it leaves go on to `on_unhandled_key` and *devices* like any other
   # unclaimed key, and ⌘/Ctrl-C, -X and -V it leaves reach its clipboard
   # methods.
+  #
+  # Pointer events carry the device in `Event#pointer`: a mouse presses
+  # with pressure 1 while its left button is held (else 0), as
+  # `Input::Devices` reports it. With *pen* (the default) the native pen hook
+  # of `garnet-platform-glfw` (`Platform.install_pen`: AppKit on macOS,
+  # `WM_POINTER` on Windows) adds a tablet pen's pressure, tilt and eraser
+  # to the moves and presses GLFW reports, feeds pressure-only changes as
+  # zero-delta moves and a pen leaving proximity as one out-of-range move.
+  #
+  # Modifiers pressed or released while the window is unfocused never reach
+  # GLFW's key callback, so on focus regain the adapter reads Shift, Control,
+  # Alt and Super from GLFW's key state (left and right). Caps Lock and Num
+  # Lock have no queryable state in GLFW, so they keep the last reported
+  # value until the next key or button event reports them.
   class GLFWInput
+    include Garnet::Platform::PenSink
+
+    # The modifier keys whose GLFW key state `#resync_modifiers` reads.
+    MODIFIER_KEYS = {
+      {::GLFW::Key::LeftShift, Garnet::Input::Modifiers::Shift},
+      {::GLFW::Key::RightShift, Garnet::Input::Modifiers::Shift},
+      {::GLFW::Key::LeftControl, Garnet::Input::Modifiers::Control},
+      {::GLFW::Key::RightControl, Garnet::Input::Modifiers::Control},
+      {::GLFW::Key::LeftAlt, Garnet::Input::Modifiers::Alt},
+      {::GLFW::Key::RightAlt, Garnet::Input::Modifiers::Alt},
+      {::GLFW::Key::LeftSuper, Garnet::Input::Modifiers::Super},
+      {::GLFW::Key::RightSuper, Garnet::Input::Modifiers::Super},
+    }
+    LOCKS = Garnet::Input::Modifiers::CapsLock | Garnet::Input::Modifiers::NumLock
+
     @closed = false
+    # The pen sample from the native hook, or `nil` for a mouse.
+    @pen : Garnet::Input::PointerInfo? = nil
+    # GLFW's last cursor position in window coordinates.
+    @raw_cursor : Tuple(Float64, Float64)? = nil
+    # Whether the left mouse button is down; a mouse's pressure follows it.
+    @left_down = false
+    # The lock-key modifiers last reported, kept across focus changes.
+    @locks = Garnet::Input::Modifiers::None
+    @pen_hook : Garnet::Platform::PenHook? = nil
     @focused = true
     @gamepad = Garnet::Input::Gamepad.new
     @generation : UInt64?
@@ -37,10 +76,11 @@ module Garnet::UI
                    @on_blur : Proc(Nil)? = nil,
                    @on_unhandled_scroll : Proc(Float32, Float32, Float32, Nil)? = nil,
                    @devices : Garnet::Input::Devices? = nil,
-                   @on_unhandled_drop : Proc(Array(String), Float32, Float32, Nil)? = nil)
+                   @on_unhandled_drop : Proc(Array(String), Float32, Float32, Nil)? = nil, pen : Bool = true)
       @base_cursor = @window.cursor
       @window.on_cursor_position do |x, y|
-        @router.move(x.to_f32, y.to_f32)
+        @raw_cursor = {x, y}
+        @router.move(x.to_f32, y.to_f32, pointer_info)
         sync_cursor
       end
       @window.on_mouse_button do |button, action, mods|
@@ -54,18 +94,7 @@ module Garnet::UI
         consumed = @router.wheel(x.to_f32, y.to_f32, delta, delta_x)
         @on_unhandled_scroll.try &.call(x.to_f32, y.to_f32, delta - consumed) if delta != consumed
       end
-      @window.on_focus do |focused|
-        @focused = focused
-        @devices.try &.focus(focused)
-        unless focused
-          @router.modifiers = Garnet::Input::Modifiers::None
-          @gamepad.sample(nil, nil)
-          @router.blur
-          release_forwarded_keys
-          @on_blur.try &.call
-        end
-        sync_cursor
-      end
+      @window.on_focus { |focused| focus_event(focused) }
       @window.on_cursor_enter do |entered|
         @router.move(-1_f32, -1_f32) unless entered
         sync_cursor
@@ -83,6 +112,7 @@ module Garnet::UI
       @window.on_drop do |paths|
         x, y = @window.cursor_position
         drop_event(paths, x.to_f32, y.to_f32)
+        @pen_hook = Garnet::Platform.install_pen(self, @window) if pen
       end
     end
 
@@ -98,6 +128,72 @@ module Garnet::UI
       @on_unhandled_drop.try &.call(paths, x, y)
     end
 
+    # The device behind GLFW's pointer events: the pen sample the native
+    # hook last read, or a mouse with pressure 1 while its left button is
+    # held.
+    def pointer_info : Garnet::Input::PointerInfo
+      @pen || Garnet::Input::PointerInfo::MOUSE.copy_with(pressure: @left_down ? 1_f32 : 0_f32)
+    end
+
+    # Records the pen sample of the native event about to reach GLFW (`nil`
+    # for a mouse event) at window position *x*, *y*; see
+    # `Platform::PenSink#pen_sample`. A sample at GLFW's cursor position
+    # (a pressure or tilt change without movement), or a *force*d one,
+    # becomes a zero-delta move.
+    def pen_sample(info : Garnet::Input::PointerInfo?, x : Float64? = nil, y : Float64? = nil, *, force : Bool = false) : Nil
+      return if @closed
+      @pen = info
+      return unless info && x && y
+      return unless force || @raw_cursor == {x, y}
+      @router.move(x.to_f32, y.to_f32, info)
+      sync_cursor
+    end
+
+    # Reports that the pen left the tablet: one out-of-range move at the
+    # pointer, then mouse input again.
+    def pen_left : Nil
+      return if @closed
+      pen = @pen || return
+      @pen = nil
+      raw = @raw_cursor || return
+      @router.move(raw[0].to_f32, raw[1].to_f32, pen.copy_with(pressure: 0_f32, in_range: false))
+      sync_cursor
+    end
+
+    # Applies a window focus change. The native callback calls it; specs
+    # and recorded input can too. Losing focus releases held keys, gamepad
+    # presses and modifiers; regaining it re-reads the held modifiers.
+    def focus_event(focused : Bool) : Nil
+      return if @closed
+      @focused = focused
+      @devices.try &.focus(focused)
+      if focused
+        resync_modifiers
+      else
+        @router.modifiers = @locks
+        @left_down = false
+        @gamepad.sample(nil, nil)
+        @router.blur
+        release_forwarded_keys
+        @on_blur.try &.call
+      end
+      sync_cursor
+    end
+
+    # Sets `Router#modifiers` from the modifier keys GLFW reports held,
+    # keeping the last reported lock keys.
+    def resync_modifiers : Nil
+      resync_modifiers { |key| @window.key(key).press? }
+    end
+
+    # Sets `Router#modifiers` from the modifier keys for which *held*
+    # returns true, keeping the last reported lock keys.
+    def resync_modifiers(& : ::GLFW::Key -> Bool) : Nil
+      modifiers = @locks
+      MODIFIER_KEYS.each { |(key, flag)| modifiers |= flag if yield key }
+      @router.modifiers = modifiers
+    end
+
     # Routes mouse button *button* at window position (*x*, *y*). The
     # native callback calls it; specs and recorded input can too. Every
     # button reaches the router (`Router#down`/`#up` with its
@@ -109,14 +205,16 @@ module Garnet::UI
                            x : Float32, y : Float32) : Nil
       return if @closed
       return if action.repeat?
-      @router.modifiers = Garnet::Input::Modifiers.new(mods.value)
+      @router.modifiers = reported(mods)
       # GLFW numbers buttons as Garnet::Input does: 1 left, 2 right, 3 middle, then 4 to 8.
       routed = Garnet::Input::MouseButton.from_value?(button.value) || return
-      @router.move(x, y)
+      @raw_cursor = {x.to_f64, y.to_f64}
+      @left_down = action.press? if routed.left?
+      @router.move(x, y, pointer_info)
       if action.press?
-        @router.down(button: routed)
+        @router.down(pointer_info, routed)
       else
-        @router.up(button: routed)
+        @router.up(pointer_info, routed)
       end
       sync_cursor
     end
@@ -132,7 +230,7 @@ module Garnet::UI
                      Garnet::Input::Transition::Repeat
                    end
       neutral = Garnet::Input::Key.from_value?(key.value)
-      reported = Garnet::Input::Modifiers.new(mods.value)
+      reported = reported(mods)
       @router.modifiers = neutral ? UI.track_modifiers(reported, neutral, transition) : reported
       # Releases are never withheld, but a focused canvas still sees them.
       if transition.release? && neutral && @focused && @router.key_focused?
@@ -143,6 +241,13 @@ module Garnet::UI
         forward_key(key, transition, mods)
         @on_unhandled_key.try &.call(key, action, mods)
       end
+    end
+
+    # GLFW's modifiers, remembering the lock keys across focus changes.
+    private def reported(mods : ::GLFW::Modifiers) : Garnet::Input::Modifiers
+      modifiers = Garnet::Input::Modifiers.new(mods.value)
+      @locks = modifiers & LOCKS
+      modifiers
     end
 
     private def forward_key(key : ::GLFW::Key, transition : Garnet::Input::Transition, mods : ::GLFW::Modifiers) : Nil
@@ -174,6 +279,8 @@ module Garnet::UI
     def close : Nil
       return if @closed
       @closed = true
+      @pen_hook.try &.close
+      @pen_hook = nil
       @window.clear_key_callback
       @window.clear_char_callback
       @window.clear_cursor_enter_callback

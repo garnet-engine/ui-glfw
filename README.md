@@ -26,6 +26,32 @@ Unclaimed Command/Control-C, -X and -V presses reach its clipboard methods.
 `mouse_button_event` and `key_event` accept recorded input as well as the
 native callbacks.
 
+## Pens and pressure
+
+Pointer events carry the device in `Event#pointer` (pressure, tilt, eraser,
+proximity). A mouse presses with pressure 1 while its left button is held
+and 0 otherwise, as `Input::Devices` reports it. The adapter installs the
+native pen hook of `garnet-platform-glfw` (`Platform.install_pen`: an AppKit
+event monitor on macOS, `WM_POINTER` on Windows; Linux reports pens as
+mice), so a tablet pen's pressure and tilt reach the router with GLFW's
+cursor moves and button presses. A pen that changes pressure or tilt
+without moving sends a zero-delta move, and a pen leaving the tablet sends
+one out-of-range move (`in_range?` false, pressure 0). Pass `pen: false` to
+skip the hook. The adapter is the hook's `Platform::PenSink`, so
+`pen_sample` and `pen_left` also accept recorded pen input.
+
+## Modifiers after focus changes
+
+Losing focus clears the held modifiers. Keys pressed or released while
+another window has focus never reach GLFW's callbacks, so regaining focus
+(`focus_event(true)`, which the native callback calls) reads Shift,
+Control, Alt and Super, left and right, from GLFW's key state
+(`resync_modifiers`). GLFW keeps no queryable Caps Lock or Num Lock state,
+so those keep the last value a key or button event reported (GLFW reports
+them only with its `LockKeyMods` input mode on). The resynced modifiers are
+not forwarded to `devices:` as key presses: gameplay sees them with the
+next key event, as `Input::Devices` drops input from other windows.
+
 Every mouse button reaches the router. The primary button presses, focuses
 and clicks; right, middle and the others go to UI listeners that ask for
 them (`Interaction#on(:pointer_down, button: :middle)`, or `button: nil` for
