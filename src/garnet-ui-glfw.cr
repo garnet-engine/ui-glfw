@@ -36,7 +36,8 @@ module Garnet::UI
                    @actions : Garnet::Input::Actions? = nil, @keyboard_device : Int32 = 0,
                    @on_blur : Proc(Nil)? = nil,
                    @on_unhandled_scroll : Proc(Float32, Float32, Float32, Nil)? = nil,
-                   @devices : Garnet::Input::Devices? = nil)
+                   @devices : Garnet::Input::Devices? = nil,
+                   @on_unhandled_drop : Proc(Array(String), Float32, Float32, Nil)? = nil)
       @base_cursor = @window.cursor
       @window.on_cursor_position do |x, y|
         @router.move(x.to_f32, y.to_f32)
@@ -79,6 +80,22 @@ module Garnet::UI
         end
       end
       @window.on_key { |key, _, action, mods| key_event(key, action, mods) }
+      @window.on_drop do |paths|
+        x, y = @window.cursor_position
+        drop_event(paths, x.to_f32, y.to_f32)
+      end
+    end
+
+    # Routes files dropped from the OS at window position (*x*, *y*): the
+    # `UI::Droppable` under the pointer that accepts
+    # `UI::DragPayload::FILES` gets a `Drop` event with their paths (see
+    # `Router#drop_files`). Paths nothing takes go to *on_unhandled_drop*.
+    # The native callback calls it; specs can too.
+    def drop_event(paths : Array(String), x : Float32, y : Float32) : Nil
+      return if @closed || paths.empty?
+      @router.move(x, y)
+      return if @router.drop_files(paths)
+      @on_unhandled_drop.try &.call(paths, x, y)
     end
 
     # Routes mouse button *button* at window position (*x*, *y*). The
@@ -164,6 +181,7 @@ module Garnet::UI
       @window.clear_scroll_callback
       @window.clear_mouse_button_callback
       @window.clear_cursor_position_callback
+      @window.clear_drop_callback
       @window.cursor = @base_cursor
       @cursors.each_value(&.close)
       @cursors.clear
