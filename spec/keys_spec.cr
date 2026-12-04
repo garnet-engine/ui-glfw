@@ -87,3 +87,30 @@ it "hands the modifiers GLFW reports to pointer events" do
     router.close
   end
 end
+
+it "routes the right and middle buttons to UI listeners that ask for them" do
+  with_window do |window|
+    button = Garnet::UI::Widgets.button
+    ui = Garnet::UI::Root.new(button)
+    router = Garnet::UI::Router.new
+    seen = [] of String
+    state = button[Garnet::UI::Interactive].state
+    {Garnet::UI::EventKind::PointerDown, Garnet::UI::EventKind::PointerMove, Garnet::UI::EventKind::PointerUp,
+     Garnet::UI::EventKind::ContextMenu}.each do |kind|
+      state.on(kind, button: nil) { |event| seen << "#{kind} #{event.button}#{event.shift? ? " shift" : ""}" }
+    end
+    state.on(:pointer_down, button: :right, &.prevent_default)
+    input = Garnet::UI::GLFWInput.new(window, router)
+    input.present(ui.layout(200_f32, 120_f32))
+    input.mouse_button_event(GLFW::MouseButton::Button2, GLFW::Action::Press, GLFW::Modifiers::None, 5_f32, 5_f32)
+    router.move(20_f32, 10_f32)
+    input.mouse_button_event(GLFW::MouseButton::Button2, GLFW::Action::Release, GLFW::Modifiers::None, 20_f32, 10_f32)
+    input.mouse_button_event(GLFW::MouseButton::Button3, GLFW::Action::Press, GLFW::Modifiers::Shift, 20_f32, 10_f32)
+    input.mouse_button_event(GLFW::MouseButton::Button3, GLFW::Action::Release, GLFW::Modifiers::Shift, 20_f32, 10_f32)
+    seen.should eq(["PointerMove Left", "PointerDown Right", "PointerMove Right", "PointerMove Right", "PointerUp Right",
+                    "PointerMove Left shift", "PointerDown Middle shift", "PointerMove Middle shift", "PointerUp Middle shift"])
+    input.close
+    ui.close
+    router.close
+  end
+end

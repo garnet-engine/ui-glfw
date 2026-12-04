@@ -36,14 +36,10 @@ module Garnet::UI
                    @actions : Garnet::Input::Actions? = nil, @keyboard_device : Int32 = 0,
                    @on_blur : Proc(Nil)? = nil,
                    @on_unhandled_scroll : Proc(Float32, Float32, Float32, Nil)? = nil,
-                   @on_mouse_button : Proc(::GLFW::MouseButton, ::GLFW::Action, ::GLFW::Modifiers, Float32, Float32, Bool)? = nil,
-                   @on_mouse_move : Proc(Float32, Float32, Bool)? = nil,
                    @devices : Garnet::Input::Devices? = nil)
       @base_cursor = @window.cursor
       @window.on_cursor_position do |x, y|
-        unless @on_mouse_move.try &.call(x.to_f32, y.to_f32)
-          @router.move(x.to_f32, y.to_f32)
-        end
+        @router.move(x.to_f32, y.to_f32)
         sync_cursor
       end
       @window.on_mouse_button do |button, action, mods|
@@ -85,24 +81,27 @@ module Garnet::UI
       @window.on_key { |key, _, action, mods| key_event(key, action, mods) }
     end
 
-    # Routes a mouse button at window position (*x*, *y*). The native
-    # callback calls it; specs and recorded input can too.
+    # Routes mouse button *button* at window position (*x*, *y*). The
+    # native callback calls it; specs and recorded input can too. Every
+    # button reaches the router (`Router#down`/`#up` with its
+    # `Garnet::Input::MouseButton`): the primary one presses and clicks,
+    # and the others go to the UI event listeners that ask for them, such
+    # as a right- or middle-drag camera. A right press also opens a context
+    # menu unless a listener prevents it.
     def mouse_button_event(button : ::GLFW::MouseButton, action : ::GLFW::Action, mods : ::GLFW::Modifiers,
                            x : Float32, y : Float32) : Nil
       return if @closed
+      return if action.repeat?
       @router.modifiers = Garnet::Input::Modifiers.new(mods.value)
-      if @on_mouse_button.try &.call(button, action, mods, x, y)
-        sync_cursor
-      elsif button == ::GLFW::MouseButton::Button1 || (button == ::GLFW::MouseButton::Button2 && action.press?)
-        @router.move(x, y)
-        if button == ::GLFW::MouseButton::Button2
-          @router.context_menu
-        else
-          @router.down if action.press?
-          @router.up if action.release?
-        end
-        sync_cursor
+      # GLFW numbers buttons as Garnet::Input does: 1 left, 2 right, 3 middle, then 4 to 8.
+      routed = Garnet::Input::MouseButton.from_value?(button.value) || return
+      @router.move(x, y)
+      if action.press?
+        @router.down(button: routed)
+      else
+        @router.up(button: routed)
       end
+      sync_cursor
     end
 
     # The same entry point accepts native callbacks and recorded key events.
