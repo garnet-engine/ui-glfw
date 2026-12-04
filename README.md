@@ -33,6 +33,13 @@ all), with `Event#button` and the modifiers set. A right press also opens a
 context menu unless a listener prevents it. Right- and middle-drag cameras
 listen to these events, so the adapter has no mouse host callbacks.
 
+Files dropped on the window from Finder or Explorer go to
+`router.drop_files` at the pointer: the `UI::Droppable` there that accepts
+`UI::DragPayload::FILES` gets a `Drop` event with their paths. Pass
+`on_unhandled_drop:` for drops nothing took; `drop_event(paths, x, y)`
+replays a drop. Drags inside the window (`UI::Draggable`) need nothing
+from the adapter: they are pointer events.
+
 Call `poll_gamepad(joystick)` once per frame for the controller selected by the
 application. D-pad presses move spatial focus and the primary button activates
 the focused element. No polling runs inside the native callbacks.
