@@ -26,6 +26,13 @@ Unclaimed Command/Control-C, -X and -V presses reach its clipboard methods.
 `mouse_button_event` and `key_event` accept recorded input as well as the
 native callbacks.
 
+Every mouse button reaches the router. The primary button presses, focuses
+and clicks; right, middle and the others go to UI listeners that ask for
+them (`Interaction#on(:pointer_down, button: :middle)`, or `button: nil` for
+all), with `Event#button` and the modifiers set. A right press also opens a
+context menu unless a listener prevents it. Right- and middle-drag cameras
+listen to these events, so the adapter has no mouse host callbacks.
+
 Call `poll_gamepad(joystick)` once per frame for the controller selected by the
 application. D-pad presses move spatial focus and the primary button activates
 the focused element. No polling runs inside the native callbacks.
