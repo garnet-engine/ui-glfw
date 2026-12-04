@@ -12,3 +12,6 @@ dependencies:
   glfw:
     github: garnet-engine/glfw.cr
     branch: main
+  garnet-platform-glfw:
+    github: garnet-engine/platform-glfw
+    branch: main
